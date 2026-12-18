@@ -14,7 +14,7 @@ import bot_core
 from bot_core import (
     TcPOnLine,
     TcPChaT,
-    build_ob55_online_auth,
+    build_OB56_online_auth,
     create_auth_token_chat,
 )
 
@@ -23,10 +23,10 @@ PORT = int(os.environ.get("PORT", 10000))
 
 # Render/Heroku-তে environment variable দিয়ে দিন।
 # Local test-এর জন্য ডিফল্ট fallback আছে (কিন্তু production-এ env var ব্যবহার করুন)।
-UID        = os.environ.get("GUEST_UID", "8468802856")
+UID        = os.environ.get("GUEST_UID", "4702424446")
 PW         = os.environ.get(
     "GUEST_PW",
-    "498C2806F1F0CDDC541DBD2F469196276FBEFE4FD8F71EEDF6BF59655E2F6337",
+    "47435356F9210DA59EDF295965DF81A9E1FEABB98C6F43141F4DE32A280758B5",
 )
 REGION_PREF = os.environ.get("REGION", "BD")
 
@@ -78,7 +78,7 @@ async def MaiiiinE():
     ChatAutH = create_auth_token_chat(
         int(result["bot_uid"]), result["token"], int(timestamp), key, iv
     )
-    OnlineAutH, _ = build_ob55_online_auth(
+    OnlineAutH, _ = build_OB56_online_auth(
         int(result["bot_uid"]), result["token"], int(timestamp), key, iv
     )
 
