@@ -4421,6 +4421,9 @@ def get_help_pages():
 [00FFFF]✿ [FFFFFF]Stop Music
 [FF66CC]  ╰─▷ /music_stop
 
+{border}""",
+        f"""{border}
+
 [00FFFF]✿ [FFFFFF]Leave Music Room
 [FF66CC]  ╰─▷ /music_leave
 
