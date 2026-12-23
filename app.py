@@ -23,10 +23,10 @@ PORT = int(os.environ.get("PORT", 10000))
 
 # Render/Heroku-তে environment variable দিয়ে দিন।
 # Local test-এর জন্য ডিফল্ট fallback আছে (কিন্তু production-এ env var ব্যবহার করুন)।
-UID        = os.environ.get("GUEST_UID", "6504038888")
+UID        = os.environ.get("GUEST_UID", "8468802856")
 PW         = os.environ.get(
     "GUEST_PW",
-    "DA18D6A8E47AEECDBBA68E677EF6903ABF6363C6050332A057DA641639693FBC",
+    "498C2806F1F0CDDC541DBD2F469196276FBEFE4FD8F71EEDF6BF59655E2F6337",
 )
 REGION_PREF = os.environ.get("REGION", "BD")
 
