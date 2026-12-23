@@ -9,6 +9,8 @@ if hasattr(sys.stdout, 'reconfigure'):
         pass
 
 import asyncio, random, json, os, time, re, traceback, pickle, unicodedata
+import shutil, tempfile, socket, struct, contextvars
+from collections import deque
 from datetime import datetime
 import aiohttp
 import requests
@@ -28,6 +30,10 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 # PATHS
 # ═══════════════════════════════════════════════════════════════
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+MUSIC_DIR = os.path.join(BASE_DIR, "songs")
+BUDDY_MUSIC_DIR = os.path.join(BASE_DIR, "buddy_songs")
+GALI_MUSIC_DIR = os.path.join(BASE_DIR, "gali")
+DEFAULT_MUSIC_FILENAME = "Free Fire 2nd Anniversery.mp3"
 EMOTES_PATH       = os.path.join(BASE_DIR, "emotes.json")
 SPAM_TARGETS_FILE = os.path.join(BASE_DIR, "spam_targets.json")
 ADMINS_FILE = os.path.join(BASE_DIR, "admins.json")
@@ -75,6 +81,73 @@ bot_enabled = True
 last_chat_seen = {}
 admin_mode = False
 auto_accept_enabled = True
+
+# Directly integrated music player state.  This intentionally uses a unique
+# /music_* command namespace so it cannot collide with Buddy's existing
+# commands such as /status, /play or /leave.
+music_playlist = []
+music_search_results = []
+music_playlist_chat_id = None
+music_room_id = None
+music_room_candidates = []
+music_squad_owner = None
+music_voice_task = None
+music_voice_client = None
+music_active_room_id = None
+music_autoplay_room = None
+music_current_file = None
+music_volume = 100
+music_controller_uid = None
+music_controller_name = None
+
+MUSIC_VOICE_DISPATCHERS = [("148.222.67.12", 6674), ("148.222.82.60", 6674)]
+MUSIC_VOICE_UUID = "549d9699-0c7f-4b19-89c5-4f5b56ea9708"
+MUSIC_UDP_TOKEN = 0x6050BE7E
+MUSIC_UDP_HELLO = bytes.fromhex("e4060000")
+
+# TTS voice-readout state (speaks bot responses over the active voice channel)
+tts_enabled = True
+tts_voice_mode = "auto"  # auto | bn | bn_male | en | en_male
+tts_volume = 100
+tts_queue = None
+tts_worker_task = None
+_tts_last_spoken = ("", 0.0)
+_tts_current_command = contextvars.ContextVar("tts_current_command", default=None)
+_tts_current_text = contextvars.ContextVar("tts_current_text", default="")
+
+TTS_VOICES = {
+    "bn": "bn-BD-NabanitaNeural",
+    "bn_male": "bn-BD-PradeepNeural",
+    "en": "en-IN-NeerjaExpressiveNeural",
+    "en_male": "en-IN-PrabhatNeural",
+}
+
+TTS_FALLBACK_VOICES = {
+    "bn-BD-NabanitaNeural": ["bn-IN-TanishaaNeural", "bn-BD-PradeepNeural"],
+    "bn-BD-PradeepNeural": ["bn-IN-BashkarNeural", "bn-BD-NabanitaNeural"],
+    "en-IN-NeerjaExpressiveNeural": ["en-IN-NeerjaNeural", "en-US-AriaNeural"],
+    "en-IN-PrabhatNeural": ["en-US-GuyNeural", "en-IN-NeerjaNeural"],
+}
+
+TTS_EXCLUDED_COMMANDS = {
+    # Help & menus
+    "/help", "help", "/buddy", "buddy", "bot", "/music_help",
+    # Emotes, evo & animations
+    "/emote", "!e", "/e", "/play", "/me", "/fast", "/p",
+    "/evo", "/evo_fast", "/evo_c", "/evos", "@evos",
+    "/title", "/alltitles", "/animation", "/sticker", "/bundle",
+    # Spam, floods & utility noise
+    "/spam", "/spm_badge", "/spm_inv", "/inv", "/msg", "/ms", "/mg",
+    "/s1", "/s2", "/s3", "/s4", "/s5", "/s6", "/s7", "/s8",
+    "/reject", "/accept", "/fadd", "/fremove", "/join", "/snd",
+    "/kick", "/status", "/info", "/check", "/tt", "/yt", "/ig",
+    "/name", "/mth", "/b", "/room", "/ice",
+    # Music & voice control commands
+    "/music_bot", "/music_play", "/music_search", "/music_serach",
+    "/music_remove", "/music_stop", "/music_leave", "/music_status",
+    "/volume", "/next", "/prev", "/music_next", "/music_prev",
+    "/voice",
+}
 
 expire_timestamp = 0
 spam_request_running = False
@@ -137,7 +210,7 @@ BADGE_VALUES = {
 }
 
 # ═══════════════════════════════════════════════════════════════
-# EVO EMOTE ID MAP (1-21)
+# EVO EMOTE ID MAP (1-43)
 # ═══════════════════════════════════════════════════════════════
 evo_emotes = {
     1:  909000063,   # AK47
@@ -162,7 +235,27 @@ evo_emotes = {
     20: 909049010,   # P90
     21: 909051003,   # M60
     22: 909054004,    # AUG
-    23: 909055007    # AWM
+    23: 909055007,    # AWM
+    24: 909056001,    # NEW EVO 001
+    25: 909056002,    # NEW EVO 002
+    26: 909056003,    # NEW EVO 003
+    27: 909056004,    # NEW EVO 004
+    28: 909056005,    # BIZON
+    29: 909056006,    # NEW EVO 006
+    30: 909056007,    # NEW EVO 007
+    31: 909056008,    # NEW EVO 008
+    32: 909056009,    # NEW EVO 009
+    33: 909056010,    # NEW EVO 010
+    34: 909056011,    # NEW EVO 011
+    35: 909056012,    # NEW EVO 012
+    36: 909056013,    # NEW EVO 013
+    37: 909056014,    # NEW EVO 014
+    38: 909056015,    # NEW EVO 015
+    39: 909056016,    # NEW EVO 016
+    40: 909056017,    # NEW EVO 017
+    41: 909056018,    # NEW EVO 018
+    42: 909056019,    # NEW EVO 019
+    43: 909056020     # NEW EVO 020
 }
 
 evo_names = {
@@ -170,8 +263,15 @@ evo_names = {
     6: "M1014", 7: "M4A1",  8: "MP5",   9: "M1887", 10: "AN94",
     11: "FAMAS", 12: "EVO FIST", 13: "THOMPSON", 14: "G18",
     15: "M1014 2.0", 16: "MP40 2.0", 17: "GROZA",
-    18: "WOODPECKER", 19: "PARAFAL", 20: "P90", 21: "M60", 22: "AUG", 23: "AWM"
+    18: "WOODPECKER", 19: "PARAFAL", 20: "P90", 21: "M60", 22: "AUG", 23: "AWM",
+    24: "EVO 909056001", 25: "EVO 909056002", 26: "EVO 909056003", 27: "EVO 909056004",
+    28: "BIZON", 29: "EVO 909056006", 30: "EVO 909056007", 31: "EVO 909056008",
+    32: "EVO 909056009", 33: "EVO 909056010", 34: "EVO 909056011", 35: "EVO 909056012",
+    36: "EVO 909056013", 37: "EVO 909056014", 38: "EVO 909056015", 39: "EVO 909056016",
+    40: "EVO 909056017", 41: "EVO 909056018", 42: "EVO 909056019", 43: "EVO 909056020"
 }
+
+MAX_EVO_NUMBER = max(evo_emotes)
 
 EVO_EMOTE_MAP = evo_emotes
 for _k, _v in evo_emotes.items():
@@ -566,7 +666,12 @@ async def SEndMsG(H, message, Uid, chat_id, key, iv, region=None):
     else:
         # Fallback to squad chat
         msg_packet = await xSEndMsgsQ(message, chat_id, key, iv)
-        
+
+    try:
+        _tts_maybe_enqueue(message)
+    except Exception as _tts_exc:
+        print(f"[TTS] enqueue skipped: {_tts_exc}")
+
     return msg_packet
     
     
@@ -970,7 +1075,7 @@ async def evo_emote_spam(uids, number, key, iv, region):
     try:
         emote_id = EMOTE_MAP.get(int(number))
         if not emote_id:
-            return False, "Invalid number! Use 1-21 only."
+            return False, f"Invalid number! Use 1-{MAX_EVO_NUMBER} only."
 
         success_count = 0
         for uid in uids:
@@ -996,7 +1101,7 @@ async def evo_fast_emote_spam(uids, number, key, iv, region):
 
     emote_id = EMOTE_MAP.get(int(number))
     if not emote_id:
-        return False, "Invalid number! Use 1-21 only."
+        return False, f"Invalid number! Use 1-{MAX_EVO_NUMBER} only."
 
     while evo_fast_spam_running and count < max_count:
         for uid in uids:
@@ -1018,7 +1123,7 @@ async def evo_custom_emote_spam(uids, number, times, key, iv, region):
 
     emote_id = EMOTE_MAP.get(int(number))
     if not emote_id:
-        return False, "Invalid number! Use 1-21 only."
+        return False, f"Invalid number! Use 1-{MAX_EVO_NUMBER} only."
 
     while evo_custom_spam_running and count < times:
         for uid in uids:
@@ -2433,6 +2538,1291 @@ def build_name(base, mode="random"):
     return f"{PREFIX}{base}ㅤ{end}{apple}"
 
 # ═══════════════════════════════════════════════════════════════
+# ================================================================
+# DIRECT MUSIC BOT INTEGRATION
+# ================================================================
+
+def _music_vi(value):
+    out = bytearray()
+    value = int(value)
+    while True:
+        byte = value & 0x7F
+        value >>= 7
+        out.append(byte | (0x80 if value else 0))
+        if not value:
+            return bytes(out)
+
+
+def _music_vs(field, value):
+    raw = value.encode() if isinstance(value, str) else bytes(value)
+    return _music_vi((int(field) << 3) | 2) + _music_vi(len(raw)) + raw
+
+
+def _music_vn(field, value):
+    return _music_vi(int(field) << 3) + _music_vi(int(value))
+
+
+def _music_voice_device_id(current_region="BD"):
+    return f"FFD58FB4F76F648C2A5E21EBCFA3AAE81B4C9B7D97{str(current_region or 'BD').upper()}"
+
+
+def _music_voice_inner(command_type, device_id):
+    return (
+        _music_vn(1, command_type) + _music_vn(2, 11) + _music_vn(3, 1)
+        + _music_vs(4, "samsung") + _music_vs(5, "14") + _music_vn(6, 562135118)
+        + _music_vs(7, "armeabi-v7a") + _music_vs(8, "") + _music_vs(9, MUSIC_VOICE_UUID)
+        + _music_vs(10, device_id[:42]) + _music_vs(11, "voice") + _music_vs(12, "SM-E135F")
+        + _music_vn(13, 1) + _music_vs(14, "exynos850")
+    )
+
+
+def _music_voice_frame(body):
+    return struct.pack(">I", len(body)) + body
+
+
+def _music_voice_server_packet(room_id, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    body = _music_vs(1, f"{device}_{room_id}") + _music_vs(2, _music_voice_inner(17, device)) + _music_vn(3, 2) + _music_vs(4, "ie")
+    return _music_voice_frame(body)
+
+
+def _music_voice_auth_packet(room_id, uid, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    body = (
+        _music_vs(1, _music_voice_inner(7, device)) + _music_vs(2, f"{device}_{room_id}")
+        + _music_vn(4, 5) + _music_vn(5, 1) + _music_vn(6, 1104) + _music_vn(7, 0)
+        + _music_vn(8, 0) + _music_vn(10, 1) + _music_vs(11, str(uid)) + _music_vn(12, 0)
+        + _music_vn(14, 0) + _music_vn(16, 1)
+    )
+    return _music_voice_frame(body)
+
+
+def _music_voice_ping_packet(session, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    return _music_voice_frame(_music_vs(1, _music_voice_inner(9, device)) + _music_vn(2, session))
+
+
+def _music_voice_bin_packet(session, uid, room_id, server_ip, server_port, stamp, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    def s16(value):
+        raw = value.encode() if isinstance(value, str) else bytes(value)
+        return struct.pack(">H", len(raw)) + raw
+    body = (
+        bytes.fromhex("feffff7f04b50001") + s16(MUSIC_VOICE_UUID) + s16(device[:42])
+        + s16(device[42:] + "_" + str(room_id)) + s16(str(uid)) + b"\x00\x00\x00\x00"
+        + struct.pack(">H", int(session)) + s16("0.0.0.0") + s16(server_ip) + b"\x00\x00"
+        + struct.pack(">H", int(server_port)) + struct.pack(">I", int(stamp) & 0xFFFFFFFF) + b"\x00\x00\x00\x00"
+    )
+    return _music_voice_frame(body)
+
+
+def _music_voice_join_packets(session, uid, room_id, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    def frame(body): return _music_voice_frame(body)
+    a = frame(_music_vs(1, _music_voice_inner(0x18, device)) + _music_vn(2, session) + _music_vs(3, str(uid)) + _music_vn(4, 0) + _music_vn(5, 0))
+    b = frame(_music_vs(1, _music_voice_inner(0x18, device)) + _music_vn(2, session) + _music_vs(3, str(uid)) + _music_vn(4, 1) + _music_vn(5, 0))
+    c = frame(_music_vs(1, _music_voice_inner(0x23, device)) + _music_vn(2, session) + _music_vs(3, f"{device}_{room_id}") + _music_vn(4, 0) + _music_vn(5, 2**64 - 1) + _music_vn(6, 1))
+    return a + b + c
+
+
+def _music_voice_all_packet(session, room_id, current_region="BD"):
+    device = _music_voice_device_id(current_region)
+    body = _music_vs(1, _music_voice_inner(0x37, device)) + _music_vn(2, session) + _music_vs(3, f"{device}_{room_id}") + _music_vs(4, "all")
+    return _music_voice_frame(body)
+
+
+def _music_ffmpeg_command():
+    found = shutil.which("ffmpeg")
+    if found:
+        return found
+    try:
+        import imageio_ffmpeg
+        return imageio_ffmpeg.get_ffmpeg_exe()
+    except Exception:
+        return "ffmpeg"
+
+
+def _music_ytdlp_command():
+    found = shutil.which("yt-dlp")
+    if found:
+        return found
+    local = os.path.join(os.path.dirname(sys.executable), "yt-dlp.exe")
+    return local if os.path.exists(local) else "yt-dlp"
+
+
+def _music_ytdlp_runtime_args():
+    """Enable yt-dlp's EJS challenge solver for YouTube downloads/searches."""
+    node = shutil.which("node")
+    if not node:
+        program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+        candidate = os.path.join(program_files, "nodejs", "node.exe")
+        if os.path.exists(candidate):
+            node = candidate
+    args = ["--remote-components", "ejs:github"]
+    if node:
+        args[0:0] = ["--js-runtimes", f"node:{node}"]
+    return args
+
+
+def _music_udp_audio(seq, timestamp, session, frame, ssrc):
+    return b"\x41\x6f" + struct.pack(">HIII", seq & 0xFFFF, timestamp & 0xFFFFFFFF, ssrc & 0xFFFFFFFF, int(session)) + frame
+
+
+class _BuddyMusicUDP:
+    def __init__(self, ip, port, session, room_id=None):
+        self.ip, self.port, self.session = ip, int(port), int(session)
+        self.room_id = str(room_id) if room_id is not None else ""
+        self.transport = None
+        self.task = None
+        self.queue = deque()
+        self.tts_queue = deque()
+        self.seq = random.randint(0, 65535)
+        self.start_ts = random.randint(0x10000000, 0x3FFFFFFF)
+        self.timestamp = self.start_ts
+        self.ssrc = random.getrandbits(32)
+        self.running = False
+        self.ready = False
+        self.hello_ok = False
+        self.tx_tts_frames = 0
+        self.hello_event = asyncio.Event()
+
+    async def hello(self):
+        owner = self
+        class Protocol(asyncio.DatagramProtocol):
+            def datagram_received(self, data, addr):
+                if data[:1] == b"\x71":
+                    owner.hello_ok = True
+                    owner.hello_event.set()
+        loop = asyncio.get_running_loop()
+        self.transport, _ = await loop.create_datagram_endpoint(Protocol, remote_addr=(self.ip, self.port))
+        hello_pkt = bytes([0x71, 0, 0, 0]) + MUSIC_UDP_HELLO + struct.pack(">II", MUSIC_UDP_TOKEN, self.session)
+        for attempt in range(3):
+            self.transport.sendto(hello_pkt)
+            try:
+                await asyncio.wait_for(self.hello_event.wait(), 1.0)
+                print(f"[UDP] hello echo OK -> {self.ip}:{self.port} (room={self.room_id}, try={attempt + 1})")
+                return True
+            except asyncio.TimeoutError:
+                pass
+        print(f"[UDP] Warning: hello echo timeout -> {self.ip}:{self.port} (room={self.room_id})")
+        return False
+
+    def start_stream(self):
+        if not self.task:
+            self.running = True
+            self.task = asyncio.create_task(self._pump())
+
+    async def start(self):
+        await self.hello()
+        self.start_stream()
+
+    async def _pump(self):
+        next_tick = time.monotonic()
+        try:
+            while self.running:
+                if self.tts_queue:
+                    frame = self.tts_queue.popleft()
+                    self.tx_tts_frames += 1
+                elif self.queue:
+                    frame = self.queue.popleft()
+                else:
+                    frame = b"\x48"
+                if self.transport:
+                    self.transport.sendto(_music_udp_audio(self.seq, self.timestamp, self.session, frame, self.ssrc))
+                self.seq = (self.seq + 1) & 0xFFFF
+                self.timestamp = (self.timestamp + 960) & 0xFFFFFFFF
+                next_tick += 0.02
+                delay = next_tick - time.monotonic()
+                if delay > 0:
+                    await asyncio.sleep(delay)
+                else:
+                    next_tick = time.monotonic()
+        except asyncio.CancelledError:
+            pass
+
+    async def stop(self):
+        self.running = False
+        self.ready = False
+        self.queue.clear()
+        self.tts_queue.clear()
+        if self.task:
+            self.task.cancel()
+            try: await self.task
+            except BaseException: pass
+            self.task = None
+        if self.transport:
+            self.transport.close()
+            self.transport = None
+
+
+def _music_decode_varint(data, offset=0):
+    value = shift = 0
+    while offset < len(data):
+        byte = data[offset]; offset += 1
+        value |= (byte & 0x7F) << shift
+        if not byte & 0x80: return value, offset
+        shift += 7
+    raise ValueError("truncated varint")
+
+
+def _music_decode_fields(data):
+    out, pos = {}, 0
+    while pos < len(data):
+        tag, pos = _music_decode_varint(data, pos)
+        field, wire = tag >> 3, tag & 7
+        if wire == 0:
+            value, pos = _music_decode_varint(data, pos)
+        elif wire == 2:
+            length, pos = _music_decode_varint(data, pos)
+            raw = data[pos:pos + length]; pos += length
+            try:
+                decoded_text = raw.decode("utf-8")
+                if decoded_text.isprintable():
+                    value = decoded_text
+                else:
+                    raise ValueError("binary text")
+            except Exception:
+                try:
+                    nested = _music_decode_fields(raw)
+                    value = nested if nested else raw
+                except Exception:
+                    value = raw
+        else:
+            raise ValueError(f"unsupported voice wire type {wire}")
+        out[field] = value
+    return out
+
+
+async def _music_voice_dispatch(room_id, current_region="BD"):
+    packet = _music_voice_server_packet(room_id, current_region)
+    for host, port in MUSIC_VOICE_DISPATCHERS:
+        writer = None
+        try:
+            reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), 8)
+            print(f"[MUSIC] voice dispatcher connected {host}:{port} room={current_region}_{room_id}")
+            writer.write(packet[:4]); await writer.drain()
+            writer.write(packet[4:]); await writer.drain()
+            header = await asyncio.wait_for(reader.readexactly(4), 8)
+            length = struct.unpack(">I", header)[0]
+            if 0 < length <= 65535:
+                result = _music_decode_fields(await asyncio.wait_for(reader.readexactly(length), 8))
+                redirect_ip = result.get(1)
+                if isinstance(redirect_ip, (bytes, bytearray)):
+                    redirect_ip = bytes(redirect_ip).decode("utf-8", errors="ignore").strip()
+                redirect_port = result.get(2)
+                if isinstance(redirect_ip, str) and redirect_ip and isinstance(redirect_port, int):
+                    print(f"[MUSIC] Redirect -> {redirect_ip}:{redirect_port}")
+                    return redirect_ip, redirect_port
+                print(f"[MUSIC] dispatcher returned no redirect: {result}")
+        except Exception as exc:
+            print(f"[MUSIC] voice dispatcher {host} failed: {exc}")
+        finally:
+            if writer:
+                writer.close()
+                try: await writer.wait_closed()
+                except Exception: pass
+    return None
+
+
+async def _music_audio_frames(path, volume_percent=100):
+    if not path or not os.path.exists(path): return []
+    volume_percent = max(0, min(100, int(volume_percent)))
+    process = await asyncio.create_subprocess_exec(
+        _music_ffmpeg_command(), "-loglevel", "error", "-i", path, "-vn", "-ac", "1", "-ar", "48000",
+        "-af", f"volume={volume_percent / 100:.2f}",
+        "-c:a", "libopus", "-application", "voip", "-frame_duration", "20", "-b:a", "24k",
+        "-cutoff", "8000", "-f", "ogg", "pipe:1", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    output, error = await process.communicate()
+    if process.returncode or not output:
+        print(f"[MUSIC] ffmpeg failed: {error.decode(errors='ignore')[:200]}")
+        return []
+    frames, current, pos = [], b"", 0
+    while pos + 27 <= len(output) and output[pos:pos + 4] == b"OggS":
+        count = output[pos + 26]
+        segment_table = output[pos + 27:pos + 27 + count]
+        cursor = pos + 27 + count
+        for size in segment_table:
+            current += output[cursor:cursor + size]; cursor += size
+            if size < 255:
+                frames.append(current); current = b""
+        pos = cursor
+    return frames[2:]
+
+
+async def _music_play_file(path, cleanup=False):
+    global music_voice_client, music_volume
+    if not path:
+        return
+    try:
+        frames = await _music_audio_frames(path, music_volume)
+        if music_voice_client:
+            music_voice_client.queue.extend(frames)
+            while music_voice_client.running and music_voice_client.queue:
+                await asyncio.sleep(0.25)
+    finally:
+        if cleanup:
+            try: os.remove(path)
+            except OSError: pass
+
+
+_TTS_TAG_RE = re.compile(r"\[(?:[0-9a-fA-F]{6}|[0-9a-fA-F]{8}|/?[bciusdBCIUSD]|-|sup|sub)\]", re.IGNORECASE)
+_TTS_KEEP_CHAR_RE = re.compile(r"[^\u0980-\u09FFa-zA-Z0-9\s.,!?'%\-:]")
+_TTS_BENGALI_RE = re.compile(r"[\u0980-\u09FF]")
+_TTS_HAS_WORD_RE = re.compile(r"[\u0980-\u09FFa-zA-Z0-9]{2,}")
+
+
+def _tts_clean_text(message):
+    if not message:
+        return ""
+    text = str(message)
+    text = _TTS_TAG_RE.sub(" ", text)
+    text = text.replace("&", " and ")
+    cleaned_lines = []
+    for raw_line in text.splitlines():
+        line = _TTS_KEEP_CHAR_RE.sub(" ", raw_line)
+        line = re.sub(r"\s+", " ", line).strip(" .,-:")
+        if not line:
+            continue
+        low = line.lower()
+        if low.startswith("powered by buddy meow"):
+            continue
+        if _TTS_HAS_WORD_RE.search(line):
+            cleaned_lines.append(line)
+    result = ". ".join(cleaned_lines)
+    result = re.sub(r"\s+", " ", result).strip()
+    if len(result) > 350:
+        cut = result[:350].rsplit(" ", 1)[0].strip()
+        result = cut or result[:350]
+    return result
+
+
+def _tts_pick_voice(text):
+    if tts_voice_mode in TTS_VOICES:
+        return TTS_VOICES[tts_voice_mode]
+    if _TTS_BENGALI_RE.search(text or ""):
+        return TTS_VOICES["bn"]
+    return TTS_VOICES["en"]
+
+
+def _tts_should_speak(message):
+    if not tts_enabled:
+        return False
+    cmd = _tts_current_command.get()
+    if cmd is None:
+        return False
+    cmd_norm = cmd.strip().lower()
+    if cmd_norm in TTS_EXCLUDED_COMMANDS:
+        return False
+    if cmd_norm.startswith(("/music_", "/play_gali", "/volume", "/next", "/prev", "/spm_", "/evo", "/spam")):
+        return False
+    # Search result selections (1–5) are also music controls while a search is active.
+    if cmd_norm in {"1", "2", "3", "4", "5"} and music_search_results:
+        return False
+    full_text = (_tts_current_text.get() or "").strip().lower()
+    if full_text.startswith(("bot help", "help ", "/help", "/emote", "!e ", "/spam")):
+        return False
+    if not (music_voice_client and music_voice_client.running) and not music_room_id:
+        return False
+    plain = _tts_clean_text(message)
+    if len(plain) < 2:
+        return False
+    low = plain.lower()
+    if ("usage" in low and "example" in low) or low.startswith(("error!", "error:")) or "something went wrong" in low:
+        return False
+    return True
+
+
+async def _tts_ensure_voice():
+    target_room = _music_normalize_room_id(music_room_id) if music_room_id else ""
+    if (
+        music_voice_client
+        and music_voice_client.running
+        and getattr(music_voice_client, "ready", False)
+        and (not target_room or getattr(music_voice_client, "room_id", "") == target_room)
+    ):
+        return music_voice_client
+    if not target_room or not bot_uid:
+        return None
+    _music_start(target_room, audio_file="")
+    deadline = time.monotonic() + 12.0
+    while time.monotonic() < deadline:
+        if (
+            music_voice_client
+            and music_voice_client.running
+            and getattr(music_voice_client, "ready", False)
+            and getattr(music_voice_client, "room_id", "") == target_room
+        ):
+            return music_voice_client
+        await asyncio.sleep(0.15)
+    print(f"[TTS] voice not ready within timeout for room={target_room} (client={bool(music_voice_client)}, running={getattr(music_voice_client, 'running', False)}, ready={getattr(music_voice_client, 'ready', False)}, client_room={getattr(music_voice_client, 'room_id', '')})")
+    return None
+
+
+async def _tts_synthesize_frames(text):
+    import edge_tts
+    primary_voice = _tts_pick_voice(text)
+    candidates = [primary_voice] + TTS_FALLBACK_VOICES.get(primary_voice, [])
+    last_exc = None
+    for idx, voice in enumerate(candidates):
+        fd, temp_path = tempfile.mkstemp(prefix="buddy_tts_", suffix=".mp3")
+        os.close(fd)
+        try:
+            comm = edge_tts.Communicate(text=text, voice=voice)
+            await comm.save(temp_path)
+            frames = await _music_audio_frames(temp_path, tts_volume)
+            if frames:
+                return frames, voice
+        except Exception as exc:
+            last_exc = exc
+            if idx < len(candidates) - 1:
+                await asyncio.sleep(0.35)
+        finally:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+    print(f"[TTS] synthesis error ({primary_voice}): {last_exc}")
+    return [], primary_voice
+
+
+async def _tts_worker_loop():
+    global tts_queue
+    try:
+        while True:
+            text = await tts_queue.get()
+            try:
+                if not tts_enabled or not text:
+                    continue
+                udp = await _tts_ensure_voice()
+                if not udp:
+                    continue
+                frames, used_voice = await _tts_synthesize_frames(text)
+                if not frames or not udp.running or not getattr(udp, "ready", False):
+                    continue
+                start_tx = getattr(udp, "tx_tts_frames", 0)
+                udp.tts_queue.extend(frames)
+                print(f"[TTS] TX {len(frames)} frames ({used_voice}) -> {udp.ip}:{udp.port} room={udp.room_id} hello={udp.hello_ok}: {text[:70]}")
+                while udp.running and udp.tts_queue:
+                    await asyncio.sleep(0.15)
+                sent_now = getattr(udp, "tx_tts_frames", 0) - start_tx
+                if sent_now < len(frames):
+                    print(f"[TTS] playback interrupted: sent {sent_now}/{len(frames)} frames")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                print(f"[TTS] worker error: {exc}")
+            finally:
+                tts_queue.task_done()
+    except asyncio.CancelledError:
+        pass
+
+
+def _tts_enqueue(message, force=False):
+    global tts_queue, tts_worker_task, _tts_last_spoken
+    if not force and not tts_enabled:
+        return False
+    text = _tts_clean_text(message)
+    if len(text) < 2:
+        return False
+    now = time.monotonic()
+    last_text, last_time = _tts_last_spoken
+    if text == last_text and (now - last_time) < 1.5:
+        return False
+    _tts_last_spoken = (text, now)
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    if tts_queue is None:
+        tts_queue = asyncio.Queue(maxsize=10)
+    if tts_worker_task is None or tts_worker_task.done():
+        tts_worker_task = loop.create_task(_tts_worker_loop())
+    if tts_queue.full():
+        try:
+            tts_queue.get_nowait()
+            tts_queue.task_done()
+        except Exception:
+            pass
+    try:
+        tts_queue.put_nowait(text)
+        return True
+    except Exception:
+        return False
+
+
+def _tts_maybe_enqueue(message):
+    if _tts_should_speak(message):
+        _tts_enqueue(message)
+
+
+async def _handle_voice_command(text, uid, chat_id, chat_type, key, iv):
+    global tts_enabled, tts_voice_mode, tts_volume
+    parts = (text or "").strip().split()
+    if not parts or parts[0].lower() != "/voice":
+        return False
+    sub = parts[1].lower() if len(parts) >= 2 else "status"
+    if sub in ("on", "enable", "start"):
+        tts_enabled = True
+        msg = _music_card("VOICE ON", "✓ Bot will speak responses in voice chat.\n✦ /voice off to mute.", "32CD32")
+        await safe_send_message(chat_type, msg, uid, chat_id, key, iv)
+        _tts_enqueue("Voice mode turned on. I will speak responses now.", force=True)
+    elif sub in ("off", "disable", "mute"):
+        tts_enabled = False
+        if music_voice_client:
+            music_voice_client.tts_queue.clear()
+        msg = _music_card("VOICE OFF", "✓ Bot voice readout muted.\n✦ /voice on to re-enable.", "FFD700")
+        await safe_send_message(chat_type, msg, uid, chat_id, key, iv)
+    elif sub == "stop":
+        if music_voice_client:
+            music_voice_client.tts_queue.clear()
+        if tts_queue:
+            while not tts_queue.empty():
+                try:
+                    tts_queue.get_nowait()
+                    tts_queue.task_done()
+                except Exception:
+                    break
+        await safe_send_message(chat_type, _music_card("VOICE STOPPED", "✓ Cleared pending speech.", "32CD32"), uid, chat_id, key, iv)
+    elif sub in ("auto", "bn", "bn_male", "en", "en_male"):
+        tts_voice_mode = sub
+        label = "Auto (BN/EN)" if sub == "auto" else TTS_VOICES[sub]
+        await safe_send_message(chat_type, _music_card("VOICE SET", f"✓ Voice: {label}", "32CD32"), uid, chat_id, key, iv)
+        sample = "আমি এখন বাংলায় কথা বলবো" if sub in ("bn", "bn_male") else f"Voice changed to {sub}"
+        _tts_enqueue(sample, force=True)
+    elif sub in ("vol", "volume") and len(parts) >= 3 and parts[2].isdigit():
+        val = max(0, min(100, int(parts[2])))
+        tts_volume = val
+        await safe_send_message(chat_type, _music_card("VOICE VOLUME", f"✓ TTS volume: {tts_volume}%", "32CD32"), uid, chat_id, key, iv)
+    else:
+        state = "ON" if tts_enabled else "OFF"
+        voice_label = "Auto (BN/EN)" if tts_voice_mode == "auto" else TTS_VOICES.get(tts_voice_mode, tts_voice_mode)
+        await safe_send_message(
+            chat_type,
+            _music_card(
+                "VOICE TTS",
+                f"✦ Status: {state}\n✦ Voice: {voice_label}\n✦ Volume: {tts_volume}%\n✦ Use: /voice on|off|stop|auto|bn|bn_male|en|en_male|vol <0-100>",
+                "00FFFF",
+            ),
+            uid, chat_id, key, iv,
+        )
+    return True
+
+
+async def _music_voice_session(room_id, audio_file, previous_task=None):
+    global music_voice_client, music_active_room_id
+    if previous_task and previous_task is not asyncio.current_task() and not previous_task.done():
+        previous_task.cancel()
+        try:
+            await previous_task
+        except BaseException:
+            pass
+    current_region = str(region or "BD").upper()
+    candidates = [str(room_id)] + [str(x) for x in music_room_candidates if x and str(x) != str(room_id)]
+    redirect = None
+    for candidate in candidates:
+        redirect = await _music_voice_dispatch(candidate, current_region)
+        if redirect:
+            room_id = candidate
+            break
+    if not redirect:
+        print("[MUSIC] Could not get voice redirect")
+        if music_active_room_id == str(room_id):
+            music_active_room_id = None
+        return False
+    music_active_room_id = str(room_id)
+    voice_ip, voice_port = redirect
+    writer = None
+    udp = None
+    reader_task = None
+    ping_task = None
+    voice_events = []
+    try:
+        print(f"[MUSIC] Connecting voice TCP {voice_ip}:{voice_port} room={room_id} uid={bot_uid}")
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(voice_ip, int(voice_port)), 8)
+        async def tx(packet):
+            writer.write(packet[:4]); await writer.drain()
+            writer.write(packet[4:]); await writer.drain()
+        async def rx():
+            header = await asyncio.wait_for(reader.readexactly(4), 8)
+            size = struct.unpack(">I", header)[0]
+            return _music_decode_fields(await asyncio.wait_for(reader.readexactly(size), 8))
+        await tx(_music_voice_auth_packet(room_id, int(bot_uid), current_region))
+        auth = await rx()
+        session = auth.get(3); udp_port = auth.get(2)
+        if not isinstance(session, int) or not isinstance(udp_port, int):
+            print(f"[MUSIC] Invalid voice AUTH response: {auth}")
+            return False
+        print(f"[MUSIC] AUTH OK room={room_id} session={session} udp_port={udp_port}")
+
+        # The voice TCP channel must be drained continuously.  Without this
+        # reader, the server eventually closes the session and audio stops.
+        async def drain_voice_events():
+            try:
+                while True:
+                    header = await reader.readexactly(4)
+                    size = struct.unpack(">I", header)[0]
+                    if size <= 0 or size > 65535:
+                        raise ValueError(f"invalid voice event size: {size}")
+                    body = await reader.readexactly(size)
+                    try:
+                        voice_events.append(_music_decode_fields(body))
+                    except Exception:
+                        pass
+            except (asyncio.CancelledError, asyncio.IncompleteReadError):
+                pass
+            except Exception as exc:
+                print(f"[MUSIC] voice event reader stopped: {exc}")
+
+        reader_task = asyncio.create_task(drain_voice_events())
+
+        def voice_ack_seen(command_type):
+            return any(
+                isinstance(event, dict)
+                and isinstance(event.get(1), dict)
+                and event[1].get(1) == command_type
+                for event in voice_events
+            )
+
+        async def wait_voice_ack(command_type, timeout_seconds):
+            deadline = time.time() + timeout_seconds
+            while time.time() < deadline:
+                if voice_ack_seen(command_type):
+                    return True
+                await asyncio.sleep(0.05)
+            return False
+
+        await tx(_music_voice_ping_packet(session, current_region))
+        await asyncio.sleep(0.1)
+        await tx(_music_voice_bin_packet(session, int(bot_uid), room_id, voice_ip, voice_port, int(time.time() * 1000), current_region))
+        udp = _BuddyMusicUDP(voice_ip, udp_port, session, room_id=room_id)
+        await udp.hello()
+        await asyncio.sleep(1.5)
+        burst = _music_voice_frame(_music_vs(1, _music_voice_inner(0x1E, _music_voice_device_id(current_region))) + _music_vn(2, session) + _music_vs(3, f"{_music_voice_device_id(current_region)}_{room_id}") + _music_vn(4, udp.start_ts))
+        await tx(burst + _music_voice_join_packets(session, int(bot_uid), room_id, current_region) + _music_voice_all_packet(session, room_id, current_region))
+        udp.start_stream()
+        music_voice_client = udp
+        ready_1f = await wait_voice_ack(0x1F, 4.0)
+        ready_24 = await wait_voice_ack(0x24, 4.0)
+        ready_38 = await wait_voice_ack(0x38, 4.0)
+        print(f"[MUSIC] voice ready ACKs: 0x1f={ready_1f} 0x24={ready_24} 0x38={ready_38} (room={room_id})")
+        await tx(_music_voice_bin_packet(session, int(bot_uid), room_id, voice_ip, voice_port, int(time.time() * 1000), current_region))
+        udp.ready = True
+
+        # Keep the TCP voice session alive while ffmpeg frames are being
+        # queued.  Playback itself takes minutes, so this must run concurrently.
+        async def ping_loop():
+            try:
+                while writer and not writer.is_closing():
+                    await asyncio.sleep(5)
+                    await tx(_music_voice_ping_packet(session, current_region))
+            except (asyncio.CancelledError, ConnectionError):
+                pass
+            except Exception as exc:
+                print(f"[MUSIC] voice ping stopped: {exc}")
+
+        ping_task = asyncio.create_task(ping_loop())
+        # Songs are persistent files in songs/sN.mp3; never delete them after playback.
+        await _music_play_file(audio_file, cleanup=False)
+        while writer and not writer.is_closing() and udp.running and reader_task and not reader_task.done():
+            await asyncio.sleep(5)
+        return True
+    except asyncio.CancelledError:
+        return False
+    except Exception as exc:
+        print(f"[MUSIC] voice session error: {exc}")
+        return False
+    finally:
+        if ping_task:
+            ping_task.cancel()
+            try: await ping_task
+            except BaseException: pass
+        if reader_task:
+            reader_task.cancel()
+            try: await reader_task
+            except BaseException: pass
+        if udp:
+            await udp.stop()
+        if music_voice_client is udp:
+            music_voice_client = None
+        if music_active_room_id == str(room_id) and (music_voice_task is None or music_voice_task is asyncio.current_task()):
+            music_active_room_id = None
+        if writer:
+            writer.close()
+            try: await writer.wait_closed()
+            except Exception: pass
+
+
+async def _music_stop_voice():
+    global music_voice_task, music_voice_client, music_active_room_id
+    if music_voice_client:
+        await music_voice_client.stop()
+    task = music_voice_task
+    music_voice_task = None
+    music_active_room_id = None
+    if task and task is not asyncio.current_task() and not task.done():
+        task.cancel()
+        try: await task
+        except BaseException: pass
+
+
+def _music_start(room_id, audio_file=None, owner_uid=None, owner_name=None):
+    global music_voice_task, music_room_id, music_active_room_id, music_current_file, music_controller_uid, music_controller_name
+    if not room_id or not bot_uid: return False
+    normalized_room = _music_normalize_room_id(room_id)
+    music_room_id = normalized_room
+    previous_task = None
+    if music_voice_task and not music_voice_task.done():
+        if music_active_room_id == normalized_room:
+            return True
+        print(f"[MUSIC] switching voice room {music_active_room_id} -> {normalized_room}")
+        previous_task = music_voice_task
+    if audio_file is None:
+        audio_file = os.path.join(MUSIC_DIR, DEFAULT_MUSIC_FILENAME)
+    music_current_file = audio_file
+    music_active_room_id = normalized_room
+    music_controller_uid = None if _music_is_default_track() else owner_uid
+    music_controller_name = None if _music_is_default_track() else owner_name
+    music_voice_task = asyncio.create_task(_music_voice_session(normalized_room, audio_file, previous_task=previous_task))
+    return True
+
+
+def _music_is_default_track():
+    if not music_current_file:
+        return False
+    return os.path.basename(str(music_current_file)).lower() == DEFAULT_MUSIC_FILENAME.lower()
+
+
+def _music_card_legacy(title, body, accent="00FFFF"):
+    """Keep every music reply in the same compact Buddy-style card."""
+    return (
+        f"[C][B][FF69B4]╭━━♫ {title} ♫━━╮\n\n"
+        f"[C][B][{accent}]{body}\n\n"
+        "[C][B][FF69B4]╰━━❖ MUSIC BOT ❖━━╯"
+    )
+
+
+def _music_card(title, body, accent="00FFFF"):
+    """Render music replies in the same clean style as the /help menu."""
+    body_lines = str(body or "").splitlines() or [""]
+    lines = [
+        "[C][B][BF00FF]✿▰▰▰▰▰▰▰▰▰▰✿",
+        f"[C][B][00FFFF]✿ [FFFFFF]{title}",
+        "[C][B][BF00FF]✿▰▰▰▰▰▰▰▰▰▰✿",
+    ]
+    lines.extend(f"[C][B][{accent}] [FFFFFF]{line}" for line in body_lines)
+    lines.append("[C][B][BF00FF]✿▰▰▰▰▰▰▰▰▰▰✿")
+    header = "\n".join(lines[:3])
+    body_and_footer = "\n\n".join(lines[3:])
+    return f"{header}\n\n{body_and_footer}"
+
+
+async def _music_get_user_name(uid):
+    """Use the same player-info lookup as /status and /info for music ownership."""
+    try:
+        data = await asyncio.to_thread(get_player_info, int(uid))
+        basic_info = data.get("basic_info", {}) if isinstance(data, dict) else {}
+        name = basic_info.get("nickname") or basic_info.get("name")
+        return str(name).strip() if name else f"UID {uid}"
+    except Exception:
+        return f"UID {uid}"
+
+
+async def _music_control_denied(uid, chat_id, chat_type, key, iv):
+    owner_name = music_controller_name or (f"UID {music_controller_uid}" if music_controller_uid else "the song starter")
+    await safe_send_message(
+        chat_type,
+        _music_card(
+            "CONTROL LOCKED",
+            f"{owner_name} started this song, so only they can use this control.\n\n"
+            f"{owner_name} এই গানটি চালিয়েছে, তাই শুধু {owner_name} এই control ব্যবহার করতে পারবে।",
+            "FF6666",
+        ),
+        uid, chat_id, key, iv,
+    )
+
+
+def _music_normalize_room_id(value):
+    room = str(value or "")
+    for prefix in ("VN_", "BB_", "IDC1_", "BD_", "IND_", "ME_", "SG_"):
+        if room.startswith(prefix):
+            return room[len(prefix):]
+    return room
+
+
+def _music_song_path(number, directory=MUSIC_DIR):
+    return os.path.join(directory, f"s{int(number)}.mp3")
+
+
+def _music_song_entries(directory=MUSIC_DIR):
+    """Return songs with the protected default track reserved as number 0."""
+    os.makedirs(directory, exist_ok=True)
+    entries = []
+    default_item = None
+    reserve_default = os.path.abspath(directory) == os.path.abspath(MUSIC_DIR)
+    for name in os.listdir(directory):
+        if name.startswith(".") or not name.lower().endswith(".mp3"):
+            continue
+        path = os.path.join(directory, name)
+        if os.path.isfile(path):
+            item = {"path": path, "name": name, "mtime": os.path.getmtime(path)}
+            if reserve_default and name.lower() == DEFAULT_MUSIC_FILENAME.lower():
+                default_item = item
+            else:
+                entries.append(item)
+    entries.sort(key=lambda item: (item["mtime"], item["name"].lower()))
+    if default_item is not None:
+        default_item["number"] = 0
+        entries.insert(0, default_item)
+    next_number = 1
+    for item in entries:
+        if item.get("number") == 0:
+            continue
+        item["number"] = next_number
+        next_number += 1
+    return entries
+
+
+def _music_real_filename(title):
+    clean = re.sub(r'[<>:"/\\|?*\x00-\x1f]+', " ", str(title or "song"))
+    clean = re.sub(r"\s+", " ", clean).strip(" .")[:100]
+    if not clean:
+        clean = "song"
+    candidate = os.path.join(MUSIC_DIR, f"{clean}.mp3")
+    counter = 2
+    while os.path.exists(candidate):
+        candidate = os.path.join(MUSIC_DIR, f"{clean} ({counter}).mp3")
+        counter += 1
+    return candidate
+
+
+def _music_song_numbers(directory=MUSIC_DIR):
+    os.makedirs(directory, exist_ok=True)
+    numbers = []
+    for name in os.listdir(directory):
+        match = re.fullmatch(r"s(\d+)\.mp3", name, flags=re.IGNORECASE)
+        if match:
+            numbers.append(int(match.group(1)))
+    return sorted(numbers)
+
+
+def _music_next_song_number(directory=MUSIC_DIR):
+    numbers = _music_song_numbers(directory)
+    return (max(numbers) + 1) if numbers else 1
+
+
+def _music_reindex_files(directory=MUSIC_DIR):
+    """Compact songs/sN.mp3 after a removal and update playlist file paths."""
+    numbers = _music_song_numbers(directory)
+    if not numbers:
+        return
+    mapping = {old: new for new, old in enumerate(numbers, start=1)}
+    temporary = {}
+    for old, new in mapping.items():
+        source = _music_song_path(old, directory)
+        if old != new:
+            temp = os.path.join(directory, f".__music_reindex_{old}.tmp")
+            os.replace(source, temp)
+            temporary[old] = temp
+    for old, new in mapping.items():
+        if old != new:
+            os.replace(temporary[old], _music_song_path(new, directory))
+    for item in music_playlist:
+        old_file = str(item.get("file", ""))
+        match = re.search(r"s(\d+)\.mp3$", old_file, flags=re.IGNORECASE)
+        if match and int(match.group(1)) in mapping:
+            item["slot"] = mapping[int(match.group(1))]
+            item["file"] = _music_song_path(item["slot"], directory)
+
+
+async def _music_search(query):
+    command = _music_ytdlp_command()
+    try:
+        process = await asyncio.create_subprocess_exec(command, *_music_ytdlp_runtime_args(), f"ytsearch5:{query}", "--dump-json", "--flat-playlist", "--no-playlist", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        output, _ = await process.communicate()
+        results = []
+        for line in output.decode(errors="ignore").splitlines():
+            try:
+                item = json.loads(line); video_id = item.get("id")
+                if video_id:
+                    title = item.get("title") or item.get("fulltitle") or item.get("track") or "Unknown"
+                    results.append({"title": str(title), "url": f"https://www.youtube.com/watch?v={video_id}", "duration": item.get("duration_string") or "?"})
+            except Exception: pass
+        return results
+    except Exception as exc:
+        print(f"[MUSIC] YouTube search error: {exc}")
+        return []
+
+
+def _music_safe_display_title(title, limit=42):
+    """Make a YouTube title safe and compact for the game's chat renderer."""
+    value = unicodedata.normalize("NFKC", str(title or "Unknown"))
+    value = "".join(char for char in value if unicodedata.category(char) not in {"Cc", "Cf"})
+    value = value.replace("[", "(").replace("]", ")")
+    value = re.sub(r"\s+", " ", value).strip()
+    if not value:
+        value = "Unknown"
+    return value[:limit].rstrip() + ("..." if len(value) > limit else "")
+
+
+async def _music_download_play(item, uid, chat_id, chat_type, key, iv, owner_name=None):
+    global music_room_id
+    os.makedirs(MUSIC_DIR, exist_ok=True)
+    target = item.get("file") or _music_real_filename(item.get("title", "song"))
+    item["file"] = target
+    temp_dir = tempfile.mkdtemp(prefix="buddy_music_")
+    try:
+        command = _music_ytdlp_command()
+        display_name = os.path.basename(target)
+        await safe_send_message(chat_type, _music_card("DOWNLOADING", f"♫ {item['title'][:45]}\n✦ Saving as: {display_name}..."), uid, chat_id, key, iv)
+        if not os.path.exists(target):
+            output_template = os.path.join(temp_dir, "track.%(ext)s")
+            process = await asyncio.create_subprocess_exec(
+                command, *_music_ytdlp_runtime_args(), "-x", "--audio-format", "mp3", "--audio-quality", "0",
+                "--no-playlist", "--no-part", "-o", output_template, item["url"],
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+            )
+            _, error = await process.communicate()
+            generated = os.path.join(temp_dir, "track.mp3")
+            if process.returncode == 0 and os.path.exists(generated):
+                shutil.move(generated, target)
+            elif error:
+                print(f"[MUSIC] yt-dlp download error: {error.decode(errors='ignore')[-1000:]}")
+        else:
+            process = None
+            error = b""
+        if (process is not None and process.returncode) or not os.path.exists(target):
+            await safe_send_message(chat_type, _music_card("DOWNLOAD ERROR", "✦ I could not download this song.", "FF6666"), uid, chat_id, key, iv); return
+        await safe_send_message(chat_type, _music_card("DOWNLOAD READY", f"✓ {display_name}\n✦ Your song is ready to play.", "32CD32"), uid, chat_id, key, iv)
+        if not music_room_id:
+            await safe_send_message(chat_type, _music_card("SAVED TO LIBRARY", f"♫ {display_name}\n✦ Join a squad to start playing."), uid, chat_id, key, iv); return
+        await safe_send_message(chat_type, _music_card("CONNECTING", "✦ Opening the music voice room..."), uid, chat_id, key, iv)
+        await _music_stop_voice()
+        owner_name = owner_name or await _music_get_user_name(uid)
+        _music_start(music_room_id, target, owner_uid=uid, owner_name=owner_name)
+        await safe_send_message(chat_type, _music_card("NOW PLAYING", f"♫ {item['title'][:45]}\n✦ File: {display_name}", "32CD32"), uid, chat_id, key, iv)
+    except Exception as exc:
+        print(f"[MUSIC] download error: {exc}")
+        await safe_send_message(chat_type, _music_card("PLAYBACK ERROR", "✦ I could not play this song. Please try again.", "FF6666"), uid, chat_id, key, iv)
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+async def _music_folder_command(arg, uid, chat_id, chat_type, key, iv, label="Music", directory=MUSIC_DIR, owner_name=None):
+    entries = _music_song_entries(directory)
+    if not arg:
+        if not entries:
+            await safe_send_message(chat_type, _music_card(f"{label.upper()} LIST", "✦ No songs found in the library.", "FFD700"), uid, chat_id, key, iv)
+            return True
+        rows = [f"{item['number']}. {item['name']}" for item in entries]
+        if label.lower() == "music":
+            rows.insert(0, "♫ 0 = Default / Auto-play only")
+        chunks = []
+        current_chunk = []
+        for row in rows:
+            row_parts = [row]
+            if len(_music_card(f"{label.upper()} LIST", row, "FFD700")) > 300:
+                row_parts = [row[index:index + 180] for index in range(0, len(row), 180)]
+            for row_part in row_parts:
+                candidate = "\n".join(current_chunk + [row_part])
+                if current_chunk and len(_music_card(f"{label.upper()} LIST", candidate, "FFD700")) > 300:
+                    chunks.append(current_chunk)
+                    current_chunk = [row_part]
+                else:
+                    current_chunk.append(row_part)
+        if current_chunk:
+            chunks.append(current_chunk)
+        for chunk in chunks:
+            await safe_send_message(
+                chat_type,
+                _music_card(f"{label.upper()} LIST", "\n".join(chunk), "FFD700"),
+                uid, chat_id, key, iv,
+            )
+            await asyncio.sleep(0.5)
+        await safe_send_message(
+            chat_type,
+            _music_card("READY", "✦ Use /music_bot <number> to play a song.", "32CD32"),
+            uid, chat_id, key, iv,
+        )
+        return True
+        for row in rows:
+            candidate = "\n".join(current_chunk + [row])
+            # Keep headroom for the footer and avoid the game's chat-size limit.
+            if current_chunk and len(_music_card(f"{label.upper()} LIST", candidate, "FFD700")) > 240:
+                chunks.append(current_chunk)
+                current_chunk = [row]
+            else:
+                current_chunk.append(row)
+        if current_chunk:
+            chunks.append(current_chunk)
+        for page, chunk in enumerate(chunks, start=1):
+            title = f"{label.upper()} LIST {page}/{len(chunks)}" if len(chunks) > 1 else f"{label.upper()} LIST"
+            body = "\n".join(chunk)
+            if page == len(chunks):
+                body += "\n✦ Use /music_play <number>"
+            await safe_send_message(chat_type, _music_card(title, body, "FFD700"), uid, chat_id, key, iv)
+            if page < len(chunks):
+                await asyncio.sleep(0.5)
+        return True
+    if not arg.isdigit():
+        await safe_send_message(chat_type, _music_card("INVALID SONG", "✦ Please enter a valid song number.", "FF6666"), uid, chat_id, key, iv)
+        return True
+    song_number = int(arg)
+    if song_number == 0 and label.lower() == "music":
+            await safe_send_message(chat_type, _music_card("DEFAULT LOCKED", "✦ Song 0 is auto-play only when the bot joins a squad.", "FFD700"), uid, chat_id, key, iv)
+            return True
+    item = next((entry for entry in entries if entry["number"] == song_number), None)
+    if item is None:
+        await safe_send_message(chat_type, _music_card("INVALID SONG", "✦ Please choose a valid song number.", "FF6666"), uid, chat_id, key, iv)
+        return True
+    if item["number"] == 0:
+        await safe_send_message(chat_type, _music_card("DEFAULT LOCKED", "✦ Song 0 cannot be played by command.", "FFD700"), uid, chat_id, key, iv)
+        return True
+    if not music_room_id:
+        await safe_send_message(chat_type, _music_card("VOICE ROOM NEEDED", "✦ Join a squad before playing music.", "FFD700"), uid, chat_id, key, iv)
+        return True
+    await safe_send_message(chat_type, _music_card("LOADING SONG", f"♫ {item['name']}\n✦ Please wait..."), uid, chat_id, key, iv)
+    await _music_stop_voice()
+    owner_name = owner_name or await _music_get_user_name(uid)
+    _music_start(music_room_id, item["path"], owner_uid=uid, owner_name=owner_name)
+    await safe_send_message(chat_type, _music_card("NOW PLAYING", f"♫ {item['name']}", "32CD32"), uid, chat_id, key, iv)
+    return True
+
+
+async def _music_relative_command(step, uid, chat_id, chat_type, key, iv, owner_name=None):
+    """Play the next/previous song in the folder of the currently playing song."""
+    if music_controller_uid != uid:
+        await _music_control_denied(uid, chat_id, chat_type, key, iv)
+        return True
+    current_path = os.path.abspath(str(music_current_file or ""))
+    buddy_root = os.path.abspath(BUDDY_MUSIC_DIR) + os.sep
+    directory = BUDDY_MUSIC_DIR if current_path.startswith(buddy_root) else MUSIC_DIR
+    label = "Buddy" if directory == BUDDY_MUSIC_DIR else "Music"
+    entries = _music_song_entries(directory)
+    if not entries:
+        await safe_send_message(chat_type, _music_card(f"{label.upper()} LIST", "✦ No songs found in the library.", "FFD700"), uid, chat_id, key, iv)
+        return True
+    current_index = next(
+        (index for index, item in enumerate(entries) if os.path.abspath(item["path"]) == current_path),
+        None,
+    )
+    if current_index is None:
+        target_index = 0 if step > 0 else len(entries) - 1
+    else:
+        target_index = (current_index + step) % len(entries)
+    item = entries[target_index]
+    if not music_room_id:
+        await safe_send_message(chat_type, _music_card("VOICE ROOM NEEDED", "✦ Join a squad before changing songs.", "FFD700"), uid, chat_id, key, iv)
+        return True
+    direction = "next" if step > 0 else "previous"
+    await safe_send_message(chat_type, _music_card(f"{direction.upper()} SONG", f"♫ {item['number']}. {item['name']}\n✦ Loading..."), uid, chat_id, key, iv)
+    await _music_stop_voice()
+    owner_name = owner_name or await _music_get_user_name(uid)
+    _music_start(music_room_id, item["path"], owner_uid=uid, owner_name=owner_name)
+    await safe_send_message(chat_type, _music_card("NOW PLAYING", f"♫ {item['name']}", "32CD32"), uid, chat_id, key, iv)
+    return True
+
+
+async def _handle_music_command(text, uid, chat_id, chat_type, key, iv, sender_name=None):
+    global music_search_results, music_playlist_chat_id, music_playlist, music_room_id, music_room_candidates, music_current_file, music_volume, music_controller_uid, music_controller_name
+    command = (text or "").strip()
+    lower = command.lower()
+    music_prefixes = ("/buddy", "/play_gali", "/music_bot", "/music_help", "/music_search", "/music_serach", "/music_play", "/music_remove", "/music_stop", "/music_leave", "/music_status", "/volume", "/next", "/prev", "/music_next", "/music_prev")
+    is_selection = command in {"1", "2", "3", "4", "5"} and bool(music_search_results)
+    if not lower.startswith(music_prefixes) and not is_selection:
+        return False
+    if lower == "/music_help":
+        await safe_send_message(chat_type, _music_card("MUSIC COMMANDS", "♫ /music_bot <number>  • play a song\n♫ /music_search <song>  • search YouTube\n♫ /music_stop  • stop current song\n♫ /volume <0-100>  • set volume\n♫ /next or /prev  • change song", "FFD700"), uid, chat_id, key, iv); return True
+    if lower == "/volume" or lower.startswith("/volume "):
+        if music_controller_uid != uid:
+            await _music_control_denied(uid, chat_id, chat_type, key, iv); return True
+        value_text = command[len("/volume"):].strip()
+        if not value_text.isdigit() or not 0 <= int(value_text) <= 100:
+            await safe_send_message(chat_type, _music_card("VOLUME", "✦ Usage: /volume <0-100>\n✦ Default volume: 100%", "FFD700"), uid, chat_id, key, iv); return True
+        music_volume = int(value_text)
+        if music_current_file and os.path.exists(music_current_file) and music_room_id:
+            await safe_send_message(chat_type, _music_card("VOLUME UPDATED", f"♫ Volume: {music_volume}%\n✦ Restarting the song..."), uid, chat_id, key, iv)
+            await _music_stop_voice()
+            _music_start(music_room_id, music_current_file, owner_uid=music_controller_uid, owner_name=music_controller_name)
+            await safe_send_message(chat_type, _music_card("VOLUME READY", f"✓ Volume is now {music_volume}%.", "32CD32"), uid, chat_id, key, iv)
+        else:
+            await safe_send_message(chat_type, _music_card("VOLUME SAVED", f"♫ {music_volume}%\n✦ It will apply to the next song.", "32CD32"), uid, chat_id, key, iv)
+        return True
+    if lower in ("/next", "/music_next"):
+        return await _music_relative_command(1, uid, chat_id, chat_type, key, iv, owner_name=sender_name)
+    if lower in ("/prev", "/music_prev"):
+        return await _music_relative_command(-1, uid, chat_id, chat_type, key, iv, owner_name=sender_name)
+    if lower == "/buddy" or lower.startswith("/buddy "):
+        return await _music_folder_command(command[len("/buddy"):].strip(), uid, chat_id, chat_type, key, iv, "Buddy", BUDDY_MUSIC_DIR, owner_name=sender_name)
+    if lower == "/play_gali" or lower.startswith("/play_gali "):
+        return await _music_folder_command(command[len("/play_gali"):].strip(), uid, chat_id, chat_type, key, iv, "Gali", GALI_MUSIC_DIR, owner_name=sender_name)
+    if lower.startswith("/music_search") or lower.startswith("/music_serach"):
+        search_command = "/music_search" if lower.startswith("/music_search") else "/music_serach"
+        query = command[len(search_command):].strip()
+        if not query:
+            await safe_send_message(chat_type, _music_card("SEARCH MUSIC", "✦ Usage: /music_search <song>", "FFD700"), uid, chat_id, key, iv); return True
+        await safe_send_message(chat_type, _music_card("SEARCHING", f"♫ {query}\n✦ Looking for your song..."), uid, chat_id, key, iv)
+        music_search_results = await _music_search(query); music_playlist_chat_id = chat_id
+        if music_search_results:
+            await safe_send_message(
+                chat_type,
+                _music_card("SEARCH RESULTS", f"♫ {_music_safe_display_title(query, 45)}\n✦ Found {len(music_search_results)} songs."),
+                uid, chat_id, key, iv,
+            )
+            await asyncio.sleep(0.5)
+            group_colors = ("00FFFF", "FF66CC", "32CD32")
+            for start in range(0, len(music_search_results), 2):
+                chunk = music_search_results[start:start + 2]
+                group_lines = []
+                for offset, result in enumerate(chunk, start=start + 1):
+                    group_lines.append(
+                        f"{offset}. {_music_safe_display_title(result['title'])}\n"
+                        f"   Duration: {_music_safe_display_title(result['duration'], 10)}"
+                    )
+                end = start + len(chunk)
+                await safe_send_message(
+                    chat_type,
+                    _music_card(f"SONGS {start + 1}-{end}", "\n".join(group_lines), group_colors[start // 2 % len(group_colors)]),
+                    uid, chat_id, key, iv,
+                )
+                await asyncio.sleep(0.5)
+            await safe_send_message(
+                chat_type,
+                _music_card("READY TO PLAY", "✦ Reply 1-5 to save and play.", "32CD32"),
+                uid, chat_id, key, iv,
+            )
+            return True
+            for index, result in enumerate(music_search_results, start=1):
+                result_body = (
+                    f"♫ {_music_safe_display_title(result['title'])}\n"
+                    f"✦ Duration: {_music_safe_display_title(result['duration'], 10)}"
+                )
+                await safe_send_message(
+                    chat_type, _music_card(f"SONG {index}", result_body), uid, chat_id, key, iv
+                )
+                await asyncio.sleep(0.5)
+            await safe_send_message(
+                chat_type,
+                _music_card("READY TO PLAY", "✦ Reply 1-5 to save and play.", "32CD32"),
+                uid, chat_id, key, iv,
+            )
+            return True
+        if not music_search_results:
+            await safe_send_message(chat_type, _music_card("NOT FOUND", "✦ No songs matched your search.", "FF6666"), uid, chat_id, key, iv); return True
+        lines = ["[C][B][FF69B4]╭━━♫ SEARCH RESULTS ♫━━╮", f"[C][B][FFFFFF]✦ {_music_safe_display_title(query, 45)}"]
+        lines += [f"[C][B][00FFFF]{i + 1}. {_music_safe_display_title(x['title'])} [AAAAAA]({_music_safe_display_title(x['duration'], 10)})" for i, x in enumerate(music_search_results)]
+        lines.append("[C][B][32CD32]✦ Reply 1-5 to save and play")
+        lines.append("[C][B][FF69B4]╰━━❖ MUSIC BOT ❖━━╯")
+        await safe_send_message(chat_type, _music_card("SEARCH COMPLETE", f"✓ Found {len(music_search_results)} songs\n✦ Reply with 1-5 to play.", "32CD32"), uid, chat_id, key, iv)
+        # Keep each packet short enough for the game's chat limit.
+        for start in range(0, len(lines), 3):
+            await safe_send_message(chat_type, "\n".join(lines[start:start + 3]), uid, chat_id, key, iv)
+        return True
+    if is_selection:
+        if music_playlist_chat_id != chat_id:
+            return True
+        selected = music_search_results[int(command) - 1] if int(command) <= len(music_search_results) else None
+        if not selected:
+            await safe_send_message(chat_type, _music_card("INVALID CHOICE", "✦ Please reply with a valid number.", "FF6666"), uid, chat_id, key, iv); return True
+        selected = dict(selected)
+        music_playlist.append(selected); music_search_results = []
+        await safe_send_message(chat_type, _music_card("SONG SELECTED", f"♫ {selected['title'][:45]}\n✦ Download starting..."), uid, chat_id, key, iv)
+        asyncio.create_task(_music_download_play(selected, uid, chat_id, chat_type, key, iv, owner_name=sender_name)); return True
+    if lower.startswith("/music_play") or lower.startswith("/music_bot"):
+        command_name = "/music_play" if lower.startswith("/music_play") else "/music_bot"
+        arg = command[len(command_name):].strip()
+        return await _music_folder_command(arg, uid, chat_id, chat_type, key, iv, "Music", owner_name=sender_name)
+    if lower.startswith("/music_remove"):
+        arg = command[len("/music_remove"):].strip()
+        entries = _music_song_entries()
+        if arg.isdigit() and 0 <= int(arg) <= max((entry["number"] for entry in entries), default=-1):
+            entry = next((item for item in entries if item["number"] == int(arg)), None)
+            if entry is None or entry["number"] == 0 or entry["name"].lower() == DEFAULT_MUSIC_FILENAME.lower():
+                await safe_send_message(chat_type, _music_card("DEFAULT PROTECTED", "✦ Song 0 cannot be removed.", "FFD700"), uid, chat_id, key, iv)
+                return True
+            await safe_send_message(chat_type, _music_card("REMOVING SONG", f"✦ {entry['name']}..."), uid, chat_id, key, iv)
+            await _music_stop_voice()
+            os.remove(entry["path"])
+            music_playlist[:] = [x for x in music_playlist if os.path.abspath(str(x.get("file", ""))) != os.path.abspath(entry["path"])]
+            await safe_send_message(chat_type, _music_card("SONG REMOVED", f"✓ {entry['name']}\n✦ Music list updated.", "32CD32"), uid, chat_id, key, iv)
+        elif arg == "0":
+            await safe_send_message(chat_type, _music_card("DEFAULT PROTECTED", "✦ Song 0 cannot be removed.", "FFD700"), uid, chat_id, key, iv)
+        else: await safe_send_message(chat_type, _music_card("REMOVE SONG", "✦ Usage: /music_remove <number>", "FFD700"), uid, chat_id, key, iv)
+        return True
+    if lower == "/music_stop":
+        if not _music_is_default_track() and music_controller_uid != uid:
+            await _music_control_denied(uid, chat_id, chat_type, key, iv); return True
+        await safe_send_message(chat_type, _music_card("STOPPING MUSIC", "✦ Clearing the current song..."), uid, chat_id, key, iv)
+        await _music_stop_voice()
+        music_current_file = None
+        music_controller_uid = None
+        music_controller_name = None
+        await safe_send_message(chat_type, _music_card("MUSIC STOPPED", "✓ Playback ended.", "32CD32"), uid, chat_id, key, iv); return True
+    if lower == "/music_leave":
+        global music_autoplay_room
+        await safe_send_message(chat_type, _music_card("LEAVING MUSIC ROOM", "✦ Disconnecting from voice...", "FFD700"), uid, chat_id, key, iv)
+        await _music_stop_voice(); music_room_id = None; music_autoplay_room = None
+        music_room_candidates = []
+        if online_writer:
+            try: await SEndPacKeT(whisper_writer, online_writer, "OnLine", await ExiT(uid, key, iv))
+            except Exception: pass
+        await safe_send_message(chat_type, _music_card("ROOM LEFT", "✓ Music voice room disconnected.", "32CD32"), uid, chat_id, key, iv); return True
+    if lower == "/music_status":
+        state = "Playing" if music_voice_client and music_voice_client.running else "Ready"
+        await safe_send_message(chat_type, _music_card("MUSIC STATUS", f"✦ Status: {state}\n✦ Volume: {music_volume}%\n✦ Songs: {len(music_playlist)}\n✦ Room: {music_room_id or 'None'}", "32CD32"), uid, chat_id, key, iv); return True
+    return True
+
+
+def _music_session_active():
+    return bool(
+        (music_voice_client is not None and getattr(music_voice_client, "running", False))
+        or (music_voice_task is not None and not music_voice_task.done())
+    )
+
+
+def _tcp_keepalive_packet(region_name):
+    """Build the regular game TCP keep-alive packet used by the music bot."""
+    region_codes = {"BD": 0x19}
+    return bytes((0x02, region_codes.get(str(region_name or "BD").upper(), 0x19)))
+
+
+async def _tcp_keepalive_loop(writer, region_name, interval, channel):
+    packet = _tcp_keepalive_packet(region_name)
+    try:
+        while writer and not writer.is_closing():
+            await asyncio.sleep(interval)
+            if writer.is_closing():
+                break
+            writer.write(packet)
+            await asyncio.wait_for(writer.drain(), timeout=3.0)
+    except asyncio.CancelledError:
+        pass
+    except Exception as exc:
+        print(f"[TCP] {channel} keep-alive stopped: {exc}")
+
+
+async def _cancel_tcp_keepalive(task):
+    if task and not task.done():
+        task.cancel()
+        try:
+            await task
+        except BaseException:
+            pass
+
+
+async def _music_aware_reconnect_wait(channel, reconnect_delay):
+    announced = False
+    while _music_session_active():
+        if not announced:
+            print(f"[MUSIC] {channel} reconnect paused while music is active")
+            announced = True
+        await asyncio.sleep(2.0)
+    delay = max(float(reconnect_delay), 15.0)
+    if announced:
+        print(f"[MUSIC] {channel} music ended; reconnecting in {delay:g} seconds")
+    await asyncio.sleep(delay)
+
+
 # TCP ONLINE HANDLER
 # ═══════════════════════════════════════════════════════════════
 async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
@@ -2447,6 +3837,7 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
         joining_team = False
     
     online_writer = None
+    keepalive_task = None
     
     while True:
         try:
@@ -2462,7 +3853,10 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
             )
             online_writer.write(bytes_payload)
             await online_writer.drain()
+            online_writer.write(_tcp_keepalive_packet(region))
+            await online_writer.drain()
             print("Authentication token sent. Listening for emotes...")
+            keepalive_task = asyncio.create_task(_tcp_keepalive_loop(writer, region, 3.0, "ONLINE"))
             
             # --- READING LOOP ---
             while True:
@@ -2581,13 +3975,21 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                         packet = await DeCode_PackEt(data_hex[10:])
                         packet_json = json.loads(packet)
 
-                        field5 = packet_json.get('5', {}).get('data', {})
+                        field5_raw = packet_json.get('5', {})
+                        field5 = field5_raw.get('data', field5_raw) if isinstance(field5_raw, dict) else {}
+                        if not isinstance(field5, dict):
+                            continue
 
-                        uid = field5.get('1', {}).get('data')
-                        code = field5.get('8', {}).get('data')
+                        def packet_value(value, default=None):
+                            if isinstance(value, dict) and 'data' in value:
+                                return value.get('data', default)
+                            return value if value is not None else default
 
-                        invite_section = field5.get('2', {}).get('data', {})
-                        invite_uid = invite_section.get('1', {}).get('data') if isinstance(invite_section, dict) else None
+                        uid = packet_value(field5.get('1'))
+                        code = packet_value(field5.get('8'))
+
+                        invite_section = packet_value(field5.get('2'), {})
+                        invite_uid = packet_value(invite_section.get('1')) if isinstance(invite_section, dict) else None
 
                         squad_owner = uid
 
@@ -2748,6 +4150,20 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                             print("⚠️ Ignoring incomplete squad data packet")
                             continue
 
+                        # The squad/voice code is the room identifier used by
+                        # the integrated music voice session.  Start the
+                        # bundled default track once per newly joined room.
+                        global music_room_id, music_room_candidates, music_squad_owner, music_autoplay_room
+                        # field 17 is the voice/chat room identifier used by
+                        # the music bot protocol; field 31 is the squad code.
+                        music_room_id = str(CHaT_CoDe or SQuAD_CoDe)
+                        music_room_candidates = [_music_normalize_room_id(CHaT_CoDe), _music_normalize_room_id(SQuAD_CoDe)]
+                        music_squad_owner = OwNer_UiD
+                        print(f"[MUSIC] room candidate chat={CHaT_CoDe} squad={SQuAD_CoDe} selected={music_room_id}")
+                        if music_autoplay_room != music_room_id:
+                            music_autoplay_room = music_room_id
+                            _music_start(music_room_id)
+
                         print(f"Received squad data for joining team, attempting chat auth for {OwNer_UiD}...")
 
                         JoinCHaT = await AutH_Chat(3, OwNer_UiD, CHaT_CoDe, key, iv)
@@ -2897,12 +4313,15 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                 # =================== END STATUS HANDLER ===================
 
             # --- CLEANUP AFTER INNER LOOP (Connection closed) ---
+            await _cancel_tcp_keepalive(keepalive_task)
+            keepalive_task = None
             if online_writer is not None:
                 online_writer.close()
                 await online_writer.wait_closed()
                 online_writer = None
             
-            if whisper_writer is not None:
+            music_active = _music_session_active()
+            if whisper_writer is not None and not music_active:
                 try:
                     whisper_writer.close()
                     await whisper_writer.wait_closed()
@@ -2910,10 +4329,10 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                     pass
                 whisper_writer = None
                 
-            insquad = None
-            joining_team = False
-            
-            print(f"Connection closed. Reconnecting in {reconnect_delay} seconds...")
+            if not music_active:
+                insquad = None
+                joining_team = False
+            print(f"Connection closed. Reconnecting in {max(float(reconnect_delay), 2.0)} seconds...")
 
         except ConnectionRefusedError:
             print(f"Connection refused by server at {ip}:{port}.")
@@ -2924,6 +4343,8 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
             traceback.print_exc() 
             
             # --- CLEANUP AFTER EXCEPTION ---
+            await _cancel_tcp_keepalive(keepalive_task)
+            keepalive_task = None
             if online_writer is not None:
                 try:
                     online_writer.close()
@@ -2931,7 +4352,8 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                 except:
                     pass
                 online_writer = None
-            if whisper_writer is not None:
+            music_active = _music_session_active()
+            if whisper_writer is not None and not music_active:
                 try:
                     whisper_writer.close()
                     await whisper_writer.wait_closed()
@@ -2939,10 +4361,11 @@ async def TcPOnLine(ip, port, key, iv, AutHToKen, reconnect_delay=0.5):
                     pass
                 whisper_writer = None
                 
-            insquad = None
-            joining_team = False
+            if not music_active:
+                insquad = None
+                joining_team = False
             
-        await asyncio.sleep(reconnect_delay)
+        await _music_aware_reconnect_wait("ONLINE", reconnect_delay)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -2973,6 +4396,45 @@ def get_help_pages():
 
 [00FFFF]✿ [FFFFFF]Leave Group
 [FF66CC]  ╰─▷ /exit
+
+{border}""",
+        f"""{border}
+
+[00FFFF]✿ [FFFFFF]Music Commands
+[FF66CC]  ╰─▷ /music_help
+
+[00FFFF]✿ [FFFFFF]Play Buddy Songs
+[FF66CC]  ╰─▷ /buddy [number]
+
+[00FFFF]✿ [FFFFFF]Play Gali Audio
+[FF66CC]  ╰─▷ /play_gali [number]
+
+[00FFFF]✿ [FFFFFF]Search Music
+[FF66CC]  ╰─▷ /music_search <song>
+
+[00FFFF]✿ [FFFFFF]Play Music
+[FF66CC]  ╰─▷ /music_play [number]
+
+[00FFFF]✿ [FFFFFF]Remove Music
+[FF66CC]  ╰─▷ /music_remove <number>
+
+[00FFFF]✿ [FFFFFF]Stop Music
+[FF66CC]  ╰─▷ /music_stop
+
+[00FFFF]✿ [FFFFFF]Leave Music Room
+[FF66CC]  ╰─▷ /music_leave
+
+[00FFFF]✿ [FFFFFF]Music Status
+[FF66CC]  ╰─▷ /music_status
+
+[00FFFF]✿ [FFFFFF]Set Music Volume
+[FF66CC]  ╰─▷ /volume <0-100>
+
+[00FFFF]✿ [FFFFFF]Next Song
+[FF66CC]  ╰─▷ /next or /music_next
+
+[00FFFF]✿ [FFFFFF]Previous Song
+[FF66CC]  ╰─▷ /prev or /music_prev
 
 {border}""",
         f"""{border}
@@ -3364,6 +4826,7 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
         clan_data = str(c_data)
 
     print(f"📡 {chat_region} → TCP CHAT connecting...")
+    keepalive_task = None
     while True:
         try:
             reader, writer = await asyncio.open_connection(ip, int(port))
@@ -3374,6 +4837,8 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
                 else bytes(AutHToKen)
             ) if isinstance(AutHToKen, str) else AutHToKen
             whisper_writer.write(bytes_payload); await whisper_writer.drain()
+            whisper_writer.write(_tcp_keepalive_packet(chat_region)); await whisper_writer.drain()
+            keepalive_task = asyncio.create_task(_tcp_keepalive_loop(writer, chat_region, 10.0, "CHAT"))
             ready_event.set()
             print(f"✅ CHAT connected to {ip}:{port}")
 
@@ -3420,6 +4885,8 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
                 last_chat_seen[str(uid)] = seen_now
                 command_text = inPuTMsG.strip()
                 command = command_text.split()[0].split("@")[0].lower() if command_text else ""
+                _tts_current_command.set(command if command else None)
+                _tts_current_text.set(command_text)
 
                 # =================== CENTRAL SECURITY GATE ===================
                 banned_users = load_bans()
@@ -3477,6 +4944,13 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
                     "/on", "/off", "/adon", "/adoff", "/adminmode",
                     "/accept", "/reject", "/admin", "/help", "/BUDDY", "help",
                 ):
+                    continue
+
+                # Direct music namespace; existing Buddy commands remain untouched.
+                music_sender_name = getattr(getattr(response.Data, "Details", None), "Nickname", "") or "User"
+                if await _handle_music_command(inPuTMsG, uid, chat_id, XX, key, iv, sender_name=music_sender_name):
+                    continue
+                if await _handle_voice_command(inPuTMsG, uid, chat_id, XX, key, iv):
                     continue
 
                 # ═══════════════════════════════════════════════
@@ -3548,13 +5022,13 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
                                                             )
                                                     elif False:
                                                         basic_info = info_result.get("basic_info", {})
-                                                        activity_info = info_result.get("basic_info", {})
+                                                        social_info = info_result.get("social_info", {})
                                                         guild_info = info_result.get("clan_basic_info", {})
                                                         leader_info = info_result.get("captain_basic_info", {})
                                                         if not isinstance(basic_info, dict):
                                                             basic_info = {}
-                                                        if not isinstance(activity_info, dict):
-                                                            activity_info = {}
+                                                        if not isinstance(social_info, dict):
+                                                            social_info = {}
                                                         if not isinstance(guild_info, dict):
                                                             guild_info = {}
                                                         if not isinstance(leader_info, dict):
@@ -3566,18 +5040,18 @@ async def TcPChaT(ip, port, AutHToKen, *args, reconnect_delay=0.5, **kwargs):
 
                                                         leader_info_msg = f"""[B][C][00FFCC]╔═『 LEADER INFO 』═╗
 
-[C][00BFFF]Name        : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'Name'))}
-[C][00BFFF]UID         : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'UID'))}
-[C][00BFFF]Level       : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'Level'))}
-[C][00BFFF]Likes       : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'Likes'))}
+[C][00BFFF]Name        : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'nickname'))}
+[C][00BFFF]UID         : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'account_id'))}
+[C][00BFFF]Level       : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'level'))}
+[C][00BFFF]Likes       : [FFFFFF]{xMsGFixinG(leader_value(basic_info, 'liked'))}
 [C][00BFFF]Bio :
-[FFFFFF]{(leader_value(basic_info, 'Signature'))}
+[FFFFFF]{(leader_value(social_info, 'social_highlight'))}
 
-[C][00BFFF]Guild Name  : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'GuildName', 'No Guild'))}
-[C][00BFFF]Guild ID    : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'GuildID'))}
-[C][00BFFF]Guild Level : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'GuildLevel'))}
-[C][00BFFF]Guild Owner : [FFFFFF]{xMsGFixinG(leader_value(leader_info, 'Name'))}
-[C][00BFFF]Guild Members: [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'LiveMembers'))}/{xMsGFixinG(leader_value(guild_info, 'MaxMembers'))}
+[C][00BFFF]Guild Name  : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'clan_name', 'No Guild'))}
+[C][00BFFF]Guild ID    : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'clan_id'))}
+[C][00BFFF]Guild Level : [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'clan_level'))}
+[C][00BFFF]Guild Owner : [FFFFFF]{xMsGFixinG(leader_value(leader_info, 'nickname'))}
+[C][00BFFF]Guild Members: [FFFFFF]{xMsGFixinG(leader_value(guild_info, 'current_members'))}/{xMsGFixinG(leader_value(guild_info, 'max_members'))}
 
 [00FFCC]╚══════════════╝"""
 
@@ -4149,6 +5623,26 @@ Spam Count: 25x each
 [FFFFFF]21 • M60
 [FFFFFF]22 • AUG
 [FFFFFF]23 • AWM
+[FFFFFF]24 • EVO 909056001
+[FFFFFF]25 • EVO 909056002
+[FFFFFF]26 • EVO 909056003
+[FFFFFF]27 • EVO 909056004
+[FFFFFF]28 • BIZON
+[FFFFFF]29 • EVO 909056006
+[FFFFFF]30 • EVO 909056007
+[FFFFFF]31 • EVO 909056008
+[FFFFFF]32 • EVO 909056009
+[FFFFFF]33 • EVO 909056010
+[FFFFFF]34 • EVO 909056011
+[FFFFFF]35 • EVO 909056012
+[FFFFFF]36 • EVO 909056013
+[FFFFFF]37 • EVO 909056014
+[FFFFFF]38 • EVO 909056015
+[FFFFFF]39 • EVO 909056016
+[FFFFFF]40 • EVO 909056017
+[FFFFFF]41 • EVO 909056018
+[FFFFFF]42 • EVO 909056019
+[FFFFFF]43 • EVO 909056020
 
 [00FFCC]╠═══════════════╣
 
@@ -4175,7 +5669,9 @@ Spam Count: 25x each
                     for part in parts[1:]:
                         if part.isdigit():
                             num = int(part)
-                            if 1 <= num <= 23 and evo_number is None:
+                            if num in evo_emotes.values() and evo_number is None:
+                                evo_number = next(k for k, v in evo_emotes.items() if v == num)
+                            elif 1 <= num <= MAX_EVO_NUMBER and evo_number is None:
                                 evo_number = num
                             else:
                                 uids_evo.append(num)
@@ -4188,7 +5684,7 @@ Spam Count: 25x each
                                     break
 
                     if evo_number is None:
-                        await safe_send_message(XX, "[B][C][FF0000]Usage: /evo [uid] <1-22>\nUse /evolist to see all evo weapons", uid, chat_id, key, iv)
+                        await safe_send_message(XX, f"[B][C][FF0000]Usage: /evo [uid] <1-{MAX_EVO_NUMBER}>\nUse /evolist to see all evo weapons", uid, chat_id, key, iv)
                         continue
 
                     if not uids_evo:
@@ -4228,7 +5724,9 @@ Spam Count: 25x each
                     for part in parts[1:]:
                         if part.isdigit():
                             num = int(part)
-                            if 1 <= num <= 23 and evo_number is None:
+                            if num in evo_emotes.values() and evo_number is None:
+                                evo_number = next(k for k, v in evo_emotes.items() if v == num)
+                            elif 1 <= num <= MAX_EVO_NUMBER and evo_number is None:
                                 evo_number = num
                             else:
                                 uids_evo.append(num)
@@ -4241,7 +5739,7 @@ Spam Count: 25x each
                                     break
 
                     if evo_number is None:
-                        await safe_send_message(XX, "[B][C][FF0000]Usage: /evo_fast [uid] <1-21>\nUse /evolist to see numbers", uid, chat_id, key, iv)
+                        await safe_send_message(XX, f"[B][C][FF0000]Usage: /evo_fast [uid] <1-{MAX_EVO_NUMBER}>\nUse /evolist to see numbers", uid, chat_id, key, iv)
                         continue
 
                     if not uids_evo:
@@ -4323,7 +5821,7 @@ Spam Count: 25x each
 [00FF00]/evo_c {uid} 5 10
 
 [FF69B4]Range:
-[00FFFF]{make_circled_num(1)} - {make_circled_num(21)}
+[00FFFF]{make_circled_num(1)} - {make_circled_num(MAX_EVO_NUMBER)}
 [00FFFF]Time: {make_circled_num(1)} - {make_circled_num(100)}
 
 [FF2EEE]⊹₊˚‧︵‿︵‧˚₊⊹"""
@@ -4337,16 +5835,23 @@ Spam Count: 25x each
                     for part in parts[1:]:
                         if part.isdigit():
                             val = int(part)
-                            if 1 <= val <= 21 and number is None:
+                            if 1 <= val <= MAX_EVO_NUMBER and number is None:
                                 number = val
                             elif 1 <= val <= 100 and time_val is None:
                                 time_val = val
                             else:
                                 uids_c.append(val)
                         else:
-                            number = None
-                            time_val = None
-                            break
+                            lower_part = part.lower().replace(" ", "").replace("_", "")
+                            for evo_num, evo_name in evo_names.items():
+                                clean_name_e = evo_name.lower().replace(" ", "").replace("_", "")
+                                if lower_part == clean_name_e:
+                                    number = evo_num
+                                    break
+                            if number is None:
+                                number = None
+                                time_val = None
+                                break
 
                     if not uids_c or number is None or time_val is None:
                         error_msg = f"""[B][C][FF0000]╔═『 INVALID INPUT 』═╗
@@ -4360,7 +5865,7 @@ Spam Count: 25x each
 [FFFFFF]/evo_c {uid} 7 10
 
 [FF69B4]Range:
-[00FFFF]Evo {make_circled_num(1)}-{make_circled_num(21)}
+[00FFFF]Evo {make_circled_num(1)}-{make_circled_num(MAX_EVO_NUMBER)}
 [00FFFF]Time {make_circled_num(1)}-{make_circled_num(100)}
 
 [FF2EEE]⊹₊˚‧︵‿︵‧˚₊⊹"""
@@ -4375,7 +5880,7 @@ Spam Count: 25x each
 [FFFFFF]Invalid evo number
 
 [FFFF00]Allowed:
-[00FF00]{make_circled_num(1)} → {make_circled_num(21)}
+[00FF00]{make_circled_num(1)} → {make_circled_num(MAX_EVO_NUMBER)}
 
 [FF2EEE]⊹₊˚‧︵‿︵‧˚₊⊹"""
                         await safe_send_message(XX, error_msg, uid, chat_id, key, iv)
@@ -6496,7 +8001,6 @@ Unnecessary এইসব স্প্যাম অফ করো
 "{Name} Tumhari DMs mein message karna mere liye lottery jeetne jaisa hai",
                                     ]
 
-                                    import random
                                     # Pick a random message
                                     msg = random.choice(messages)
                                     colored_message = f"[B][C]{get_random_color()} {msg.replace('{Name}', name.upper())}"
@@ -6683,7 +8187,6 @@ Unnecessary এইসব স্প্যাম অফ করো
 "{Name} er brain WiFi er moto — connect হয়, drop হয়",
                                     ]
 
-                                    import random
                                     # Pick a random message for each iteration (optional: shuffle for more randomness)
                                     for msg in messages:
                                         colored_message = f"[B][C]{get_random_color()} {msg.replace('{Name}', name.upper())}"
@@ -6922,8 +8425,14 @@ Unnecessary এইসব স্প্যাম অফ করো
                     except (OSError, ValueError, json.JSONDecodeError) as e:
                         print(f"Auto-reply lookup error: {e}")
 
+            await _cancel_tcp_keepalive(keepalive_task)
+            keepalive_task = None
             writer.close(); await writer.wait_closed(); whisper_writer = None
         except Exception as e:
             print(f"Chat error: {ip}:{port} - {e}")
+            await _cancel_tcp_keepalive(keepalive_task)
+            keepalive_task = None
             whisper_writer = None
-        await asyncio.sleep(reconnect_delay)
+        delay = max(float(reconnect_delay), 2.0)
+        print(f"[CHAT] Reconnecting in {delay:g} seconds...")
+        await asyncio.sleep(delay)

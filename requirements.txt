@@ -12,3 +12,6 @@ httpx
 google_play_scraper
 flask
 deep-translator
+yt-dlp
+imageio-ffmpeg
+edge-tts

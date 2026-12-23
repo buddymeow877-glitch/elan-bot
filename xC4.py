@@ -431,13 +431,17 @@ async def CreateNewSquad(K, V, region):
         packet = "0515"
     return await GeneRaTePk((await CrEaTe_ProTo(fields)).hex(), packet, K, V)
 
-async def ChangeSquadTo5(uid, K, V, region):
+async def ChangeSquadSize(size, uid, K, V, region):
+    size = int(size)
+    if size not in (3, 4, 5, 6):
+        raise ValueError("Squad size must be between 3 and 6")
     fields = {
         1: 17,
         2: {
             1: int(uid),
             2: 1,
-            3: 4,
+            # The protocol stores the maximum squad size minus the owner.
+            3: size - 1,
             4: 1,
             5: '011d',
             8: 1
@@ -472,7 +476,7 @@ async def OpEnSq(K, V, region):
     return await CreateNewSquad(K, V, region)
 
 async def cHSq(Nu, Uid, K, V, region):
-    return await ChangeSquadTo5(Uid, K, V, region)
+    return await ChangeSquadSize(Nu, Uid, K, V, region)
 
 async def SEnd_InV(size, target_uid, key, iv, region="bd"):
     """Send squad invite to a player"""
